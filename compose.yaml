@@ -2,6 +2,8 @@ services:
   app:
     build:
       context: .
+      args:
+        BASE_REGISTRY: "${BASE_REGISTRY:-docker.io/library}"
     image: shortlink:local
     environment:
       LISTEN_ADDR: ":8080"
@@ -53,4 +55,3 @@ volumes:
   shortlink_data:
   caddy_data:
   caddy_config:
-

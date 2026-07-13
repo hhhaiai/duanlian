@@ -34,6 +34,9 @@ func Load() (Config, error) {
 	if err != nil || (parsedBaseURL.Scheme != "http" && parsedBaseURL.Scheme != "https") || parsedBaseURL.Hostname() == "" || parsedBaseURL.User != nil {
 		return Config{}, fmt.Errorf("BASE_URL must be an absolute HTTP or HTTPS URL without user information")
 	}
+	if (parsedBaseURL.Path != "" && parsedBaseURL.Path != "/") || parsedBaseURL.RawQuery != "" || parsedBaseURL.Fragment != "" {
+		return Config{}, fmt.Errorf("BASE_URL must not include a path, query, or fragment")
+	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 
 	if raw := os.Getenv("TRUST_PROXY_HEADERS"); raw != "" {

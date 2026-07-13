@@ -73,7 +73,15 @@ func TestLoadRejectsMissingOrShortToken(t *testing.T) {
 
 func TestLoadRejectsInvalidBaseURL(t *testing.T) {
 	setValidEnvironment(t)
-	for _, baseURL := range []string{"example.com", "ftp://example.com", "https:///missing-host", "https://user@example.com"} {
+	for _, baseURL := range []string{
+		"example.com",
+		"ftp://example.com",
+		"https:///missing-host",
+		"https://user@example.com",
+		"https://example.com/path",
+		"https://example.com?query=1",
+		"https://example.com#fragment",
+	} {
 		t.Run(baseURL, func(t *testing.T) {
 			t.Setenv("BASE_URL", baseURL)
 			if _, err := Load(); err == nil {

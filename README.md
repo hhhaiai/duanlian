@@ -17,7 +17,7 @@
 
 ## 一、最快的本地运行方式
 
-要求 Go 1.26 或更高版本。
+要求 Go 1.26.5 或更高版本；1.26.5 包含本服务使用到的标准库安全修复。
 
 ```bash
 git clone <你的仓库地址> shortlink
@@ -99,10 +99,17 @@ ADMIN_TOKEN=把上面生成的64位十六进制TOKEN放这里
 ### 3. 启动
 
 ```bash
-mkdir -p backups
+sudo install -d -m 0750 -o 10001 -g 10001 backups
 docker compose up -d --build
 docker compose ps
 docker compose logs --tail=100 app caddy
+```
+
+如果 Docker Hub 在当前网络持续返回 `502 Bad Gateway`，可通过已预留的构建参数临时使用镜像缓存；正常情况下无需设置：
+
+```bash
+BASE_REGISTRY=mirror.gcr.io/library docker compose build app
+docker compose up -d
 ```
 
 验证：
@@ -129,7 +136,7 @@ Compose 只把 Caddy 的 80/443 暴露给主机，Go 服务的 8080 仅在 Docke
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
 | `LISTEN_ADDR` | `:8080` | Go 服务监听地址 |
-| `BASE_URL` | `http://localhost:8080` | 返回给用户的短链根地址；生产必须和 HTTPS 域名一致 |
+| `BASE_URL` | `http://localhost:8080` | 返回给用户的短链根地址；生产必须和 HTTPS 域名一致，不能带路径、查询或片段 |
 | `DATABASE_PATH` | `./data/shortlink.db` | SQLite 数据库路径 |
 | `ADMIN_TOKEN` | 无 | 必填，至少 32 个字符 |
 | `TRUST_PROXY_HEADERS` | `false` | 只有位于可信反向代理后时才设为 `true` |
@@ -154,7 +161,7 @@ docker compose logs -f --tail=200 app caddy
 不要在应用运行时直接复制单个 `shortlink.db` 文件，因为已提交事务可能仍在 WAL 文件中。使用内置 `VACUUM INTO` 命令创建一致性快照：
 
 ```bash
-mkdir -p backups
+sudo install -d -m 0750 -o 10001 -g 10001 backups
 BACKUP="/backups/shortlink-$(date +%Y%m%d-%H%M%S).db"
 docker compose exec app shortlink backup \
   --database /data/shortlink.db \
@@ -163,6 +170,8 @@ ls -lh backups/
 ```
 
 `./backups` 映射到容器 `/backups`。备份完成后，应把文件同步到另一台主机或对象存储；只留在同一块磁盘上不能防范整机或磁盘故障。
+
+容器固定使用 UID/GID `10001:10001`。上面的 `install` 命令确保 Linux 宿主机上的绑定目录可由非 root 容器写入；如果目录已经存在但备份提示 `permission denied`，重新检查 `ls -ld backups` 并修正所有者。
 
 本地二进制备份：
 

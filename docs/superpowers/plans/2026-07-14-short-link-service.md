@@ -6,7 +6,7 @@
 
 **Architecture:** A single Go HTTP process owns validation, cryptographic short-code generation, SQLite persistence, the admin UI, redirect handling, health checks, and a backup subcommand. Docker Compose runs the app behind Caddy, which terminates HTTPS and persists ACME state.
 
-**Tech Stack:** Go 1.26, standard `net/http`, `modernc.org/sqlite`, SQLite WAL, HTML/CSS/vanilla JavaScript, Docker Compose, Caddy 2.
+**Tech Stack:** Go 1.26.5, standard `net/http`, `modernc.org/sqlite`, SQLite WAL, HTML/CSS/vanilla JavaScript, Docker Compose, Caddy 2.
 
 ## Global Constraints
 

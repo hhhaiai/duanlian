@@ -30,7 +30,7 @@
 
 技术选择：
 
-- Go 单体服务，避免前后端分离和额外运行时；
+- Go 1.26.5 单体服务，避免前后端分离和额外运行时，并包含当前标准库安全修复；
 - `modernc.org/sqlite` 纯 Go 驱动，避免 CGO/GCC；
 - SQLite WAL、`synchronous=FULL`、`busy_timeout=5000`；
 - Docker Compose 管理服务生命周期；
@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS links (
 运行配置来自环境变量：
 
 - `LISTEN_ADDR`，默认 `:8080`；
-- `BASE_URL`，本地默认 `http://localhost:8080`，生产必须为真实 HTTPS 域名；
+- `BASE_URL`，本地默认 `http://localhost:8080`，生产必须为真实 HTTPS 域名，且不能带路径、查询参数或片段；
 - `DATABASE_PATH`，默认 `./data/shortlink.db`；
 - `ADMIN_TOKEN`，必填且至少 32 个字符；
 - `TRUST_PROXY_HEADERS`，默认关闭，Docker/Caddy 部署时开启。
