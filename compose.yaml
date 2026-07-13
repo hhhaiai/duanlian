@@ -1,0 +1,56 @@
+services:
+  app:
+    build:
+      context: .
+    image: shortlink:local
+    environment:
+      LISTEN_ADDR: ":8080"
+      BASE_URL: "https://${SHORT_DOMAIN:?SHORT_DOMAIN is required}"
+      DATABASE_PATH: "/data/shortlink.db"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:?ADMIN_TOKEN is required}"
+      TRUST_PROXY_HEADERS: "true"
+    expose:
+      - "8080"
+    volumes:
+      - shortlink_data:/data
+      - ./backups:/backups
+    restart: unless-stopped
+    stop_grace_period: 15s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    environment:
+      SHORT_DOMAIN: "${SHORT_DOMAIN:?SHORT_DOMAIN is required}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  shortlink_data:
+  caddy_data:
+  caddy_config:
+

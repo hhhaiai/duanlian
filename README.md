@@ -1,0 +1,280 @@
+# 短链接服务
+
+一个依赖很少、可自托管的短链服务：管理员输入长链接，服务返回随机短链接；访问短链接时返回 `302 Found` 跳转。服务使用 Go、SQLite WAL、Docker Compose 和 Caddy 自动 HTTPS。
+
+## 已实现能力
+
+- 7 位密码学随机 Base62 短码，数据库唯一约束和最多 10 次碰撞重试；
+- 同一长链接重复提交时返回原短链；
+- 只接受 `http://`、`https://`，拒绝无主机名、带用户名密码或超过 8192 字节的 URL；
+- Bearer Token 保护创建接口；
+- `/admin` 管理页面；
+- `302` 跳转及 `Cache-Control: no-store`；
+- SQLite WAL、完整同步和 5 秒锁等待；
+- `/healthz`、`/readyz`、结构化 JSON 日志、HTTP 超时和优雅停机；
+- SQLite `VACUUM INTO` 一致性备份；
+- Docker 自动重启和 Caddy 自动申请、续期 HTTPS 证书。
+
+## 一、最快的本地运行方式
+
+要求 Go 1.26 或更高版本。
+
+```bash
+git clone <你的仓库地址> shortlink
+cd shortlink
+
+export ADMIN_TOKEN="$(openssl rand -hex 32)"
+export BASE_URL="http://127.0.0.1:8080"
+export LISTEN_ADDR="127.0.0.1:8080"
+export DATABASE_PATH="./data/shortlink.db"
+
+go run ./cmd/shortlink
+```
+
+打开管理页面：
+
+```text
+http://127.0.0.1:8080/admin
+```
+
+创建短链：
+
+```bash
+curl -i -X POST http://127.0.0.1:8080/api/v1/links \
+  -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://example.com/a/very/long/link?q=1"}'
+```
+
+第一次创建返回 `201 Created`，同一 URL 再次创建返回 `200 OK` 和同一个短码：
+
+```json
+{
+  "code": "aB7xK2q",
+  "target_url": "https://example.com/a/very/long/link?q=1",
+  "short_url": "http://127.0.0.1:8080/aB7xK2q",
+  "created_at": "2026-07-14T00:00:00Z"
+}
+```
+
+运行端到端冒烟测试：
+
+```bash
+BASE_URL=http://127.0.0.1:8080 \
+ADMIN_TOKEN="$ADMIN_TOKEN" \
+TARGET_URL='https://example.com/a/very/long/link?q=1' \
+./scripts/smoke.sh
+```
+
+## 二、公网稳定部署
+
+### 1. 准备条件
+
+- 一台带固定公网 IP 的 Linux VPS；
+- 一个短域名或子域名，例如 `s.example.com`；
+- 域名 `A` 记录指向 VPS IPv4；
+- 只有服务器确实配置并可公网访问 IPv6 时才添加 `AAAA`；
+- TCP 80、TCP 443 和 UDP 443 对公网开放；
+- Docker Engine 和 Docker Compose 插件；
+- 服务器系统时间同步正常。
+
+Caddy 需要从公网完成 ACME 校验。DNS 还没生效、80/443 被防火墙拦截或域名指错服务器时，HTTPS 证书无法签发。
+
+### 2. 创建配置
+
+```bash
+cp .env.example .env
+TOKEN="$(openssl rand -hex 32)"
+```
+
+编辑 `.env`：
+
+```dotenv
+SHORT_DOMAIN=s.example.com
+ADMIN_TOKEN=把上面生成的64位十六进制TOKEN放这里
+```
+
+`.env` 已被 Git 忽略。不要把真实 Token 提交到仓库、聊天记录或 URL 参数中。
+
+### 3. 启动
+
+```bash
+mkdir -p backups
+docker compose up -d --build
+docker compose ps
+docker compose logs --tail=100 app caddy
+```
+
+验证：
+
+```bash
+curl -fsS "https://${SHORT_DOMAIN}/readyz"
+
+BASE_URL="https://${SHORT_DOMAIN}" \
+ADMIN_TOKEN="$TOKEN" \
+TARGET_URL='https://example.com/a/very/long/link?q=1' \
+./scripts/smoke.sh
+```
+
+浏览器管理页面：
+
+```text
+https://s.example.com/admin
+```
+
+Compose 只把 Caddy 的 80/443 暴露给主机，Go 服务的 8080 仅在 Docker 内部网络开放。
+
+## 三、配置项
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `LISTEN_ADDR` | `:8080` | Go 服务监听地址 |
+| `BASE_URL` | `http://localhost:8080` | 返回给用户的短链根地址；生产必须和 HTTPS 域名一致 |
+| `DATABASE_PATH` | `./data/shortlink.db` | SQLite 数据库路径 |
+| `ADMIN_TOKEN` | 无 | 必填，至少 32 个字符 |
+| `TRUST_PROXY_HEADERS` | `false` | 只有位于可信反向代理后时才设为 `true` |
+
+## 四、健康、日志和运行状态
+
+```bash
+curl -i https://s.example.com/healthz
+curl -i https://s.example.com/readyz
+docker compose ps
+docker compose logs -f --tail=200 app caddy
+```
+
+- `/healthz` 只证明进程可以响应；
+- `/readyz` 同时检查 SQLite；
+- App 和 Caddy 都设置 `restart: unless-stopped`；
+- App 收到 SIGTERM 后最多用 10 秒完成请求排空；Compose 提供 15 秒停止宽限；
+- 日志不会记录 Authorization 头和管理员 Token。
+
+## 五、备份
+
+不要在应用运行时直接复制单个 `shortlink.db` 文件，因为已提交事务可能仍在 WAL 文件中。使用内置 `VACUUM INTO` 命令创建一致性快照：
+
+```bash
+mkdir -p backups
+BACKUP="/backups/shortlink-$(date +%Y%m%d-%H%M%S).db"
+docker compose exec app shortlink backup \
+  --database /data/shortlink.db \
+  --output "$BACKUP"
+ls -lh backups/
+```
+
+`./backups` 映射到容器 `/backups`。备份完成后，应把文件同步到另一台主机或对象存储；只留在同一块磁盘上不能防范整机或磁盘故障。
+
+本地二进制备份：
+
+```bash
+./bin/shortlink backup \
+  --database ./data/shortlink.db \
+  --output "./backups/shortlink-$(date +%Y%m%d-%H%M%S).db"
+```
+
+## 六、恢复
+
+先保留当前故障数据的副本，再停止应用：
+
+```bash
+docker compose stop app
+docker compose run --rm --entrypoint sh app -c '
+  rm -f /data/shortlink.db /data/shortlink.db-wal /data/shortlink.db-shm
+  cp /backups/shortlink-YYYYMMDD-HHMMSS.db /data/shortlink.db
+  chmod 600 /data/shortlink.db
+'
+docker compose up -d app
+docker compose ps
+curl -fsS "https://${SHORT_DOMAIN}/readyz"
+```
+
+然后访问一个备份前已存在的短码，确认返回正确的 `302` 和 `Location`。恢复前必须确保备份文件来源可信并且不是空数据库。
+
+## 七、升级和回滚
+
+升级前先创建异机备份，然后：
+
+```bash
+docker compose build --pull app
+docker compose up -d
+docker compose ps
+docker compose logs --tail=100 app caddy
+```
+
+服务没有破坏性迁移。若新镜像异常，可切回之前的 Git 提交或镜像标签，再执行 `docker compose up -d`。不要在未备份时删除 `shortlink_data`、`caddy_data` 或 `caddy_config` 卷。
+
+## 八、常见故障
+
+### Caddy 无法申请证书
+
+检查：
+
+```bash
+dig +short A s.example.com
+dig +short AAAA s.example.com
+sudo ss -lntup | grep -E ':80|:443'
+docker compose logs caddy
+```
+
+确保 A/AAAA 指向当前服务器、云安全组和本机防火墙都允许 80/443。错误的 AAAA 会导致部分 IPv6 用户无法访问。
+
+### `/readyz` 返回 503
+
+```bash
+docker compose logs app
+docker compose exec app ls -la /data
+```
+
+确认持久卷可写、磁盘空间充足。SQLite WAL 必须放在本机文件系统，不要把 `/data` 换成 NFS、SMB 等网络共享目录。
+
+### 创建接口返回 401
+
+确认请求头是：
+
+```http
+Authorization: Bearer <与 .env 完全一致的 ADMIN_TOKEN>
+```
+
+修改 `.env` 后执行 `docker compose up -d` 重新创建容器。
+
+### 短链能创建但返回的域名错误
+
+Compose 中 `BASE_URL` 来自 `SHORT_DOMAIN`。修改 `.env` 后重新运行：
+
+```bash
+docker compose up -d
+```
+
+已有短码不会变化，新旧短链都在当前域名下解析。
+
+## 九、安全与容量边界
+
+- 创建 API 只依靠一个管理员 Token，适合个人或单团队，不是多租户权限系统；
+- 目标 URL 不会被服务主动访问，因此创建链路不触发 SSRF；
+- 本服务仍可能被管理员创建为恶意跳转，管理员需要自行控制目标内容；
+- SQLite 方案适合低写入、读多写少的个人和中小规模短链；
+- 当前是单 VPS、单应用、单磁盘架构，不具备多节点无单点高可用；
+- Docker 自动重启、Caddy 自动 TLS 和异机备份能覆盖常见进程、证书和数据恢复问题，但不能消除整台服务器故障时的恢复时间；
+- 如果未来需要两台以上应用实例、自动故障切换或跨地区服务，应迁移到 PostgreSQL/托管数据库，再把 Go 服务作为无状态副本部署。
+
+## 十、中国大陆访问说明
+
+域名指向中国大陆服务器并公开提供网站服务时，通常需要完成 ICP 备案，并遵守云厂商接入要求。未备案时可选择中国香港、新加坡、日本等地区，但中国大陆跨境访问的延迟和丢包会受线路影响。若主要用户在中国大陆，应优先选择已备案的大陆云服务器或具有明确大陆优化线路的境外 VPS，并从目标运营商网络实际测试，而不是只看服务器所在地。
+
+## 十一、开发验证
+
+```bash
+gofmt -w cmd internal
+go test -race ./...
+go vet ./...
+go build -trimpath -o ./bin/shortlink ./cmd/shortlink
+docker build -t shortlink:local .
+SHORT_DOMAIN=s.example.com \
+ADMIN_TOKEN=0123456789abcdef0123456789abcdef \
+docker compose config
+```
+
+设计文档和实施计划位于：
+
+- `docs/superpowers/specs/2026-07-14-short-link-service-design.md`
+- `docs/superpowers/plans/2026-07-14-short-link-service.md`

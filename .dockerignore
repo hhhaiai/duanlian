@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.omx
+.codebase-memory
+bin
+data
+backups
+docs
+*.db
+*.db-shm
+*.db-wal
+
