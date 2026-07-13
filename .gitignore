@@ -1,0 +1,10 @@
+.env
+.omx/
+.codebase-memory/
+bin/
+data/
+backups/
+*.db
+*.db-shm
+*.db-wal
+
