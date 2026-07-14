@@ -7,9 +7,12 @@ services:
     image: shortlink:local
     environment:
       LISTEN_ADDR: ":8080"
-      BASE_URL: "https://${SHORT_DOMAIN:?SHORT_DOMAIN is required}"
+      BASE_URL: "${BASE_URL:?BASE_URL is required}"
+      PUBLIC_BASE_URLS: "${PUBLIC_BASE_URLS:?PUBLIC_BASE_URLS is required}"
       DATABASE_PATH: "/data/shortlink.db"
       ADMIN_TOKEN: "${ADMIN_TOKEN:?ADMIN_TOKEN is required}"
+      PROMOTION_KEY: "${PROMOTION_KEY:?PROMOTION_KEY is required}"
+      PROMOTION_VERIFY_TOKEN: "${PROMOTION_VERIFY_TOKEN:?PROMOTION_VERIFY_TOKEN is required}"
       TRUST_PROXY_HEADERS: "true"
     expose:
       - "8080"
@@ -35,7 +38,7 @@ services:
   caddy:
     image: caddy:2.10.2-alpine
     environment:
-      SHORT_DOMAIN: "${SHORT_DOMAIN:?SHORT_DOMAIN is required}"
+      SHORT_SITES: "${PUBLIC_BASE_URLS:?PUBLIC_BASE_URLS is required}"
     ports:
       - "80:80"
       - "443:443"

@@ -1,5 +1,7 @@
 # Short Link Service Implementation Plan
 
+> Historical plan note: this plan describes the original single-domain delivery. The repository now includes a verified multi-domain and encrypted-promotion extension documented in `README.md` and the “多域名推广扩展” section of the design specification. Those current-state documents supersede single-domain examples in this historical execution plan.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a self-hosted Go service that turns an authenticated long URL submission into a durable short URL and reliably redirects public visitors.

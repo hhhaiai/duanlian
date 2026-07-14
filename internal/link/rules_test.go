@@ -36,6 +36,16 @@ func TestValidateTargetRejectsInvalidURLs(t *testing.T) {
 	}
 }
 
+func TestValidatePromotionCode(t *testing.T) {
+	got, err := ValidatePromotionCode(" 渠道-42 ")
+	if err != nil || got != "渠道-42" {
+		t.Fatalf("ValidatePromotionCode() = %q, %v", got, err)
+	}
+	if _, err := ValidatePromotionCode(strings.Repeat("a", 129)); err == nil {
+		t.Fatal("overlong promotion code was accepted")
+	}
+}
+
 func TestGenerateCodeUsesSevenBase62Characters(t *testing.T) {
 	code, err := GenerateCode(bytes.NewReader([]byte{0, 1, 2, 3, 4, 5, 6}))
 	if err != nil {

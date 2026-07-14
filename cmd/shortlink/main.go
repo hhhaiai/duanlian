@@ -93,6 +93,9 @@ func runServer(logger *slog.Logger) error {
 		return err
 	}
 	defer database.Close()
+	if err := database.BindLegacyBaseURL(context.Background(), cfg.BaseURL); err != nil {
+		return err
+	}
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,

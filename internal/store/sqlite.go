@@ -21,9 +21,11 @@ const maximumCodeAttempts = 10
 var ErrNotFound = errors.New("link not found")
 
 type Link struct {
-	Code      string
-	TargetURL string
-	CreatedAt time.Time
+	Code          string
+	TargetURL     string
+	BaseURL       string
+	PromotionCode string
+	CreatedAt     time.Time
 }
 
 type SQLite struct {
@@ -66,21 +68,107 @@ func (s *SQLite) initialize(ctx context.Context) error {
 	if err := s.db.PingContext(ctx); err != nil {
 		return fmt.Errorf("ping database: %w", err)
 	}
-	const schema = `
-CREATE TABLE IF NOT EXISTS links (
+	const schema = `CREATE TABLE IF NOT EXISTS links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     code TEXT NOT NULL UNIQUE,
-    target_url TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL
+    target_url TEXT NOT NULL,
+    public_base_url TEXT NOT NULL DEFAULT '',
+    promotion_code TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(public_base_url, target_url, promotion_code)
 );`
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("initialize database: %w", err)
+	}
+	columns, err := s.tableColumns(ctx, "links")
+	if err != nil {
+		return err
+	}
+	for _, required := range []string{"code", "target_url", "created_at"} {
+		if !columns[required] {
+			return fmt.Errorf("links table is missing required column %s", required)
+		}
+	}
+	if !columns["public_base_url"] || !columns["promotion_code"] {
+		if err := s.migrateLinks(ctx, columns["public_base_url"], columns["promotion_code"]); err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS links_identity_unique ON links(public_base_url, target_url, promotion_code)`); err != nil {
+		return fmt.Errorf("initialize link identity index: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLite) tableColumns(ctx context.Context, table string) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return nil, fmt.Errorf("inspect database schema: %w", err)
+	}
+	defer rows.Close()
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, dataType string
+		var notNull, primaryKey int
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return nil, fmt.Errorf("read database schema: %w", err)
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("inspect database schema: %w", err)
+	}
+	return columns, nil
+}
+
+func (s *SQLite) migrateLinks(ctx context.Context, hasBaseURL, hasPromotionCode bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin link schema migration: %w", err)
+	}
+	defer tx.Rollback()
+	baseURLExpression := `''`
+	if hasBaseURL {
+		baseURLExpression = "public_base_url"
+	}
+	promotionExpression := `''`
+	if hasPromotionCode {
+		promotionExpression = "promotion_code"
+	}
+	statements := []string{
+		`ALTER TABLE links RENAME TO links_legacy`,
+		`CREATE TABLE links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    target_url TEXT NOT NULL,
+    public_base_url TEXT NOT NULL DEFAULT '',
+    promotion_code TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(public_base_url, target_url, promotion_code)
+)`,
+		fmt.Sprintf(`INSERT INTO links (code, target_url, public_base_url, promotion_code, created_at)
+SELECT code, target_url, %s, %s, created_at FROM links_legacy`, baseURLExpression, promotionExpression),
+		`DROP TABLE links_legacy`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("migrate link schema: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit link schema migration: %w", err)
 	}
 	return nil
 }
 
 func (s *SQLite) CreateOrGet(ctx context.Context, target string, random io.Reader) (Link, bool, error) {
-	existing, err := s.getByTarget(ctx, target)
+	return s.CreateOrGetRoute(ctx, target, "", "", random)
+}
+
+func (s *SQLite) CreateOrGetRoute(ctx context.Context, target, baseURL, promotionCode string, random io.Reader) (Link, bool, error) {
+	existing, err := s.getByIdentity(ctx, target, baseURL, promotionCode)
 	if err == nil {
 		return existing, false, nil
 	}
@@ -95,8 +183,8 @@ func (s *SQLite) CreateOrGet(ctx context.Context, target string, random io.Reade
 		}
 		createdAt := time.Now().UTC()
 		result, err := s.db.ExecContext(ctx,
-			`INSERT OR IGNORE INTO links (code, target_url, created_at) VALUES (?, ?, ?)`,
-			code, target, createdAt.Format(time.RFC3339Nano),
+			`INSERT OR IGNORE INTO links (code, target_url, public_base_url, promotion_code, created_at) VALUES (?, ?, ?, ?, ?)`,
+			code, target, baseURL, promotionCode, createdAt.Format(time.RFC3339Nano),
 		)
 		if err != nil {
 			return Link{}, false, fmt.Errorf("insert link: %w", err)
@@ -106,10 +194,10 @@ func (s *SQLite) CreateOrGet(ctx context.Context, target string, random io.Reade
 			return Link{}, false, fmt.Errorf("inspect insert result: %w", err)
 		}
 		if rows == 1 {
-			return Link{Code: code, TargetURL: target, CreatedAt: createdAt}, true, nil
+			return Link{Code: code, TargetURL: target, BaseURL: baseURL, PromotionCode: promotionCode, CreatedAt: createdAt}, true, nil
 		}
 
-		existing, err = s.getByTarget(ctx, target)
+		existing, err = s.getByIdentity(ctx, target, baseURL, promotionCode)
 		if err == nil {
 			return existing, false, nil
 		}
@@ -123,13 +211,21 @@ func (s *SQLite) CreateOrGet(ctx context.Context, target string, random io.Reade
 
 func (s *SQLite) GetByCode(ctx context.Context, code string) (Link, error) {
 	return scanLink(s.db.QueryRowContext(ctx,
-		`SELECT code, target_url, created_at FROM links WHERE code = ?`, code,
+		`SELECT code, target_url, public_base_url, promotion_code, created_at FROM links WHERE code = ?`, code,
 	))
 }
 
-func (s *SQLite) getByTarget(ctx context.Context, target string) (Link, error) {
+func (s *SQLite) BindLegacyBaseURL(ctx context.Context, baseURL string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE links SET public_base_url = ? WHERE public_base_url = ''`, baseURL); err != nil {
+		return fmt.Errorf("bind legacy links to default base URL: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLite) getByIdentity(ctx context.Context, target, baseURL, promotionCode string) (Link, error) {
 	return scanLink(s.db.QueryRowContext(ctx,
-		`SELECT code, target_url, created_at FROM links WHERE target_url = ?`, target,
+		`SELECT code, target_url, public_base_url, promotion_code, created_at FROM links WHERE target_url = ? AND public_base_url = ? AND promotion_code = ?`,
+		target, baseURL, promotionCode,
 	))
 }
 
@@ -140,7 +236,7 @@ type rowScanner interface {
 func scanLink(row rowScanner) (Link, error) {
 	var result Link
 	var createdAt string
-	if err := row.Scan(&result.Code, &result.TargetURL, &createdAt); err != nil {
+	if err := row.Scan(&result.Code, &result.TargetURL, &result.BaseURL, &result.PromotionCode, &createdAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Link{}, ErrNotFound
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -51,6 +52,113 @@ func TestSQLiteCreateGetAndDuplicate(t *testing.T) {
 	}
 	if got != first {
 		t.Fatalf("GetByCode() = %+v, want %+v", got, first)
+	}
+}
+
+func TestSQLiteSeparatesSameTargetByDomainAndPromotion(t *testing.T) {
+	db, _ := openTestDatabase(t)
+	ctx := context.Background()
+	target := "https://example.com/register"
+
+	first, created, err := db.CreateOrGetRoute(ctx, target, "https://a.example.com", "campaign-a", bytes.NewReader(make([]byte, 7)))
+	if err != nil || !created {
+		t.Fatalf("first CreateOrGetRoute() = %+v, %v, %v", first, created, err)
+	}
+	second, created, err := db.CreateOrGetRoute(ctx, target, "https://b.example.com", "campaign-b", bytes.NewReader(bytes.Repeat([]byte{1}, 7)))
+	if err != nil || !created {
+		t.Fatalf("second CreateOrGetRoute() = %+v, %v, %v", second, created, err)
+	}
+	if first.Code == second.Code || first.BaseURL == second.BaseURL || first.PromotionCode == second.PromotionCode {
+		t.Fatalf("routes were not separated: first=%+v second=%+v", first, second)
+	}
+
+	again, created, err := db.CreateOrGetRoute(ctx, target, "https://a.example.com", "campaign-a", failingReader{})
+	if err != nil || created || again != first {
+		t.Fatalf("duplicate CreateOrGetRoute() = %+v, %v, %v", again, created, err)
+	}
+}
+
+func TestSQLiteMigratesLegacyLinks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = legacy.Exec(`
+CREATE TABLE links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    target_url TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+INSERT INTO links (code, target_url, created_at)
+VALUES ('legacy1', 'https://example.com/legacy', '2026-07-14T00:00:00Z');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open() migration error = %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if err := db.BindLegacyBaseURL(ctx, "https://old.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetByCode(ctx, "legacy1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TargetURL != "https://example.com/legacy" || got.BaseURL != "https://old.example.com" || got.PromotionCode != "" {
+		t.Fatalf("migrated link = %+v", got)
+	}
+	if err := db.BindLegacyBaseURL(ctx, "https://new.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.GetByCode(ctx, "legacy1")
+	if err != nil || got.BaseURL != "https://old.example.com" {
+		t.Fatalf("legacy binding drifted: %+v, %v", got, err)
+	}
+}
+
+func TestSQLiteRepairsPartialMultiDomainSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "partial.db")
+	partial, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = partial.Exec(`
+CREATE TABLE links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    target_url TEXT NOT NULL,
+    public_base_url TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+INSERT INTO links (code, target_url, public_base_url, created_at)
+VALUES ('partial1', 'https://example.com/partial', 'https://old.example.com', '2026-07-14T00:00:00Z');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := partial.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open() repair error = %v", err)
+	}
+	defer db.Close()
+	got, err := db.GetByCode(context.Background(), "partial1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BaseURL != "https://old.example.com" || got.PromotionCode != "" {
+		t.Fatalf("repaired link = %+v", got)
 	}
 }
 

@@ -11,6 +11,7 @@
     h1 { margin: 0 0 8px; font-size: 28px; }
     p { margin: 0 0 24px; color: #667085; }
     label { display: block; margin: 16px 0 6px; font-weight: 650; }
+    small { display: block; margin-top: 6px; color: #667085; }
     input { box-sizing: border-box; width: 100%; padding: 12px 14px; border: 1px solid #cfd8e3; border-radius: 9px; font-size: 16px; }
     input:focus { outline: 3px solid rgba(37, 99, 235, .16); border-color: #2563eb; }
     button { margin-top: 18px; border: 0; border-radius: 9px; padding: 12px 16px; background: #1d4ed8; color: white; font-size: 16px; font-weight: 700; cursor: pointer; }
@@ -24,10 +25,16 @@
 <body>
   <main>
     <h1>生成短链接</h1>
-    <p>输入一个 HTTP 或 HTTPS 长链接，生成可公开访问的短链接。</p>
+    <p>为不同短域名生成对应功能链接，也可以把推广码隐藏绑定在服务端。</p>
     <form id="form">
       <label for="url">长链接</label>
       <input id="url" name="url" type="url" maxlength="8192" placeholder="https://example.com/a/very/long/link" required autofocus>
+      <label for="domain">短域名（可选）</label>
+      <input id="domain" name="domain" maxlength="255" placeholder="go.example.com">
+      <small>留空使用默认域名；填写值必须已配置在 PUBLIC_BASE_URLS 中。</small>
+      <label for="promotion-code">推广码（可选）</label>
+      <input id="promotion-code" name="promotion_code" maxlength="128" placeholder="channel-42">
+      <small>推广码不会出现在短链接中，跳转时只附加加密且不可篡改的 promotion_token。</small>
       <label for="token">管理员 Token</label>
       <input id="token" name="token" type="password" autocomplete="current-password" required>
       <button id="submit" type="submit">生成短链接</button>
@@ -41,6 +48,8 @@
   <script>
     const form = document.getElementById('form');
     const urlInput = document.getElementById('url');
+    const domainInput = document.getElementById('domain');
+    const promotionCodeInput = document.getElementById('promotion-code');
     const tokenInput = document.getElementById('token');
     const submit = document.getElementById('submit');
     const result = document.getElementById('result');
@@ -58,7 +67,11 @@
         const response = await fetch('/api/v1/links', {
           method: 'POST',
           headers: {'Authorization': `Bearer ${tokenInput.value}`, 'Content-Type': 'application/json'},
-          body: JSON.stringify({url: urlInput.value})
+          body: JSON.stringify({
+            url: urlInput.value,
+            domain: domainInput.value,
+            promotion_code: promotionCodeInput.value
+          })
         });
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.error || `请求失败（${response.status}）`);
